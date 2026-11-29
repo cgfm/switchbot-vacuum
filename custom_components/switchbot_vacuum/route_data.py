@@ -12,6 +12,9 @@ from typing import Any
 
 from .map_data import SCALE, _png
 
+# A report with more points than this is rejected.
+ROUTE_MAX_POINTS = 300_000
+
 
 def download_route(creds, bucket, resource, region, map_data, record):
     """Keep SDK loading, SSL, ZIP parsing and rendering outside HA's loop."""
@@ -50,7 +53,7 @@ def render_report(map_data: dict[str, Any], raw: bytes, record: dict[str, Any]) 
         if info.get("uuid") != map_data["attributes"]["map_id"]:
             return {"status": "different_map"}
         points = json.loads(archive.read("track.json"))
-    if not isinstance(points, list) or len(points) > 300_000:
+    if not isinstance(points, list) or len(points) > ROUTE_MAX_POINTS:
         raise ValueError("Invalid track data")
     valid = [
         p
@@ -63,8 +66,9 @@ def render_report(map_data: dict[str, Any], raw: bytes, record: dict[str, Any]) 
         return {"status": "empty"}
     # Field 4 separates continuous paths; field 5 identifies cleaning/movement.
     # Verified against the S10 app's getPathList and PathType definitions.
+    ordered = sorted(valid, key=lambda p: p[3])
     groups = {}
-    for p in sorted(valid, key=lambda p: p[3]):
+    for p in ordered:
         groups.setdefault(p[4], []).append(p)
     width, height = map_data["attributes"]["width"], map_data["attributes"]["height"]
     rows = [bytearray(row) for row in map_data["_render_rows"]]
@@ -102,6 +106,8 @@ def render_report(map_data: dict[str, Any], raw: bytes, record: dict[str, Any]) 
         "status": "available",
         "image": _png(width, height, rows),
         "_history_rows": tuple(bytes(row) for row in rows),
+        # The validated points, in the order they were recorded (field 3).
+        "_track": tuple(tuple(p[:6]) for p in ordered),
         "metadata": {
             "kind": "historical",
             "task_id": record["taskID"],

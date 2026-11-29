@@ -191,3 +191,65 @@ async def test_historical_route_refresh_retains_previous_image_on_failure(coordi
     await coordinator.async_refresh_last_route()
     assert coordinator.map_data["image"] == original
     assert "fake-private" not in caplog.text
+
+
+def test_route_keeps_validated_points_in_recorded_order():
+    result = route_data.render_report(base_map(), report([
+        [2, 1, 0.5, 100, 0, 1], [1, 1, 0.25, 0, 0, 1], ["invalid"], [5, 5, 0, 200, 1, 2, "extra"],
+    ]), RECORD)
+    assert result["_track"] == ((1, 1, 0.25, 0, 0, 1), (2, 1, 0.5, 100, 0, 1), (5, 5, 0, 200, 1, 2))
+
+
+async def test_historical_route_refresh_stores_points_outside_attributes(coordinator):
+    coordinator._route_refresh_lock = asyncio.Lock()
+    coordinator._last_route_attempt = 0
+    coordinator._map_bucket = "test-bucket"
+    coordinator.data = None
+    coordinator.async_get_latest_clean_record = AsyncMock(return_value=RECORD | {
+        "data": {"resource": "test-report.zip"}
+    })
+    coordinator.async_get_map_policy = AsyncMock(return_value=({}, "us-west-2"))
+    snapshot = coordinator.map_data
+    rendered = route_data.render_report(snapshot, report([
+        [1, 1, 0, 0, 0, 1], [2, 1, 0, 100, 0, 1],
+    ]), RECORD)
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value=rendered)
+    await coordinator.async_refresh_last_route()
+    assert coordinator.map_data["_track"] == ((1, 1, 0, 0, 0, 1), (2, 1, 0, 100, 0, 1))
+    assert coordinator.map_data["attributes"]["route_available"] is True
+    assert "_track" not in coordinator.map_data["attributes"]
+    assert "points" not in coordinator.map_data["attributes"]["last_route"]
+
+
+async def test_route_points_survive_pose_updates(coordinator):
+    track = ((1, 1, 0, 0, 0, 1),)
+    coordinator.map_data = coordinator.map_data | {"_track": track}
+    await coordinator.async_refresh_position({1010: 9, 1032: {"taskId": "test-task"}})
+    assert coordinator.map_data["attributes"]["robot_position_available"]
+    assert coordinator.map_data["_track"] is track
+    await coordinator.async_refresh_position({1010: 3})
+    assert not coordinator.map_data["attributes"]["robot_position_available"]
+    assert coordinator.map_data["_track"] is track
+
+
+async def test_report_for_another_map_keeps_the_loaded_route_points(coordinator):
+    track = ((1, 1, 0, 0, 0, 1),)
+    loaded = {"task_id": "older-task"}
+    coordinator.map_data = coordinator.map_data | {
+        "_track": track,
+        "attributes": coordinator.map_data["attributes"] | {
+            "route_available": True, "route_status": "available", "last_route": loaded,
+        },
+    }
+    coordinator._route_refresh_lock = asyncio.Lock()
+    coordinator._last_route_attempt = 0
+    coordinator._map_bucket = "test-bucket"
+    coordinator.async_get_latest_clean_record = AsyncMock(return_value=RECORD | {
+        "data": {"resource": "test-report.zip"}
+    })
+    coordinator.async_get_map_policy = AsyncMock(return_value=({}, "us-west-2"))
+    coordinator.hass.async_add_executor_job = AsyncMock(return_value={"status": "different_map"})
+    await coordinator.async_refresh_last_route()
+    assert coordinator.map_data["attributes"]["route_status"] == "different_map"
+    assert coordinator.map_data["attributes"]["last_route"] == loaded
+    assert coordinator.map_data["_track"] is track

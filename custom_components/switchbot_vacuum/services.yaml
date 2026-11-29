@@ -61,3 +61,21 @@ force_refresh:
     entity:
       domain: vacuum
       integration: switchbot_vacuum
+
+get_last_route:
+  name: "Get Last Route"
+  description: "S10 only: return the points of the last completed cleaning route as response data."
+  target:
+    entity:
+      domain: vacuum
+      integration: switchbot_vacuum
+  fields:
+    max_points:
+      name: "Maximum Points"
+      description: "Thin the route evenly to at most this many points. Omit for every point."
+      selector:
+        number:
+          min: 2
+          max: 300000
+          step: 1
+          mode: box
