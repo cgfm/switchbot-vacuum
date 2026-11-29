@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add the `get_last_route` response service: the S10's last completed route as a list of points in the map frame, with the values needed to place them on the map image. The points are kept out of entity state.
+
 ## 0.5.0
 
 First release of the maintained cgfm fork.

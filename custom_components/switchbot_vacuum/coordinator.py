@@ -726,6 +726,7 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                     self.map_data = snapshot | {
                         'image': route['image'], '_history_image': route['image'],
                         '_history_rows': route['_history_rows'],
+                        '_track': route['_track'],
                         'attributes': snapshot['attributes'] | {
                             'route_available': True, 'route_status': 'available',
                             'robot_position_available': False, 'robot_position': None,

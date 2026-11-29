@@ -12,7 +12,7 @@ from homeassistant.components.vacuum import (
     VacuumEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity import DeviceInfo
@@ -46,8 +46,14 @@ from .const import (
 )
 from .coordinator import SwitchBotS10Coordinator
 from .k10_api import K10ProtocolError
+from .map_data import SCALE as MAP_SCALE
+from .route_data import ROUTE_MAX_POINTS
 
 _LOGGER = logging.getLogger(__name__)
+
+# Field 4 separates continuous paths and field 5 is the path type (see route_data);
+# fields 2 and 3 are named after the live pose format (heading, time offset).
+ROUTE_POINT_FIELDS = ("x", "y", "heading", "time_offset_ms", "segment", "type")
 
 # K10+ native WorkingStatus values -> HA activity
 K10_STATUS_TO_ACTIVITY = {
@@ -127,6 +133,17 @@ async def async_setup_entry(
         "force_refresh",
         {},
         "async_force_refresh",
+    )
+
+    platform.async_register_entity_service(
+        "get_last_route",
+        {
+            vol.Optional("max_points"): vol.All(
+                vol.Coerce(int), vol.Range(min=2, max=ROUTE_MAX_POINTS)
+            ),
+        },
+        "async_get_last_route",
+        supports_response=SupportsResponse.ONLY,
     )
 
 
@@ -359,6 +376,44 @@ class SwitchBotS10Vacuum(CoordinatorEntity[SwitchBotS10Coordinator], StateVacuum
         """Force refresh status and room data."""
         await self.coordinator.async_refresh_rooms()
         await self.coordinator.async_refresh()
+
+    async def async_get_last_route(self, max_points: int | None = None) -> ServiceResponse:
+        """Return the points of the last completed route as response data.
+
+        The points stay out of the entity state: a long clean has thousands of them.
+        """
+        if self._is_k10 or self._is_k10_pro:
+            raise HomeAssistantError("get_last_route is only available for the S10")
+        map_data = self.coordinator.map_data
+        if map_data is None:
+            return {"status": "no_map", "points": []}
+        attributes = map_data["attributes"]
+        track = map_data.get("_track")
+        if not attributes.get("route_available") or not track:
+            status = attributes.get("route_status", "unavailable")
+            return {"status": "unavailable" if status == "available" else status, "points": []}
+        if max_points is not None and len(track) > max_points:
+            # Evenly spaced indices; the first and the last point are always kept.
+            last = len(track) - 1
+            selected = [track[round(i * last / (max_points - 1))] for i in range(max_points)]
+        else:
+            selected = track
+        points = [list(point) for point in selected]
+        origin, resolution, grid_height = map_data["_transform"]
+        return {
+            "status": "available",
+            "map_id": attributes["map_id"],
+            "route": dict(attributes.get("last_route") or {}),
+            "frame": {
+                "origin": list(origin),
+                "resolution": resolution,
+                "grid_height": grid_height,
+                "pixels_per_cell": MAP_SCALE,
+            },
+            "fields": list(ROUTE_POINT_FIELDS),
+            "point_count": len(track),
+            "points": points,
+        }
 
     async def _async_clean_k10_rooms(
         self, rooms: list[str], times: int = 1, force_order: bool = True,

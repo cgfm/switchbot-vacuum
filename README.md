@@ -39,6 +39,7 @@ Available features depend on the vacuum model and region.
 | Automatic map refresh every 24 hours | Supported | Supported |
 | Multiple vacuums on one account | Supported | Supported |
 | `force_refresh` for status and rooms | Supported | Supported |
+| `get_last_route` response with the route's points | Supported | Not available |
 
 K10+ room cleaning is currently limited to the EU region. K10+ Pro room cleaning is not supported.
 
@@ -211,6 +212,39 @@ service: switchbot_vacuum.force_refresh
 target:
   entity_id: vacuum.switchbot_vacuum
 ```
+
+### `switchbot_vacuum.get_last_route`
+
+S10 only. Returns the points of the last completed cleaning route (the one drawn on the map image) as response data, so automations and scripts can use the route itself. The points are not stored in any entity state.
+
+```yaml
+service: switchbot_vacuum.get_last_route
+target:
+  entity_id: vacuum.switchbot_vacuum
+data:
+  max_points: 500   # optional: thin the route evenly, keeping both ends
+response_variable: route
+```
+
+| Response key | Content |
+|--------------|---------|
+| `status` | `available`, or, while no route is loaded, the reason: `no_map`, `unavailable`, `different_map`, `empty` |
+| `map_id`, `route` | The map the route belongs to and the `last_route` metadata of the map entity |
+| `fields` | Names of the values in each point: `x`, `y`, `heading`, `time_offset_ms`, `segment`, `type` |
+| `points` | The points, sorted by `time_offset_ms`. `x` and `y` are in the map frame, in the same length unit as `frame.resolution` (meters on the S10 this was tested with) |
+| `point_count` | Number of points before thinning |
+| `frame` | `origin` (`[x, y, yaw]`), `resolution`, `grid_height` and `pixels_per_cell` of the map |
+
+To place a point on the map image, with `dx = x - origin[0]`, `dy = y - origin[1]` and `yaw = origin[2]`:
+
+```text
+pixel_x = (dx * cos(yaw) + dy * sin(yaw)) / resolution * pixels_per_cell
+pixel_y = (grid_height - 1 - (-dx * sin(yaw) + dy * cos(yaw)) / resolution) * pixels_per_cell
+```
+
+`segment` separates continuous paths and `type` 1 or 2 marks cleaning (other values are travel): group the points by `segment` before connecting them, as the map image does. The names `heading` and `time_offset_ms` follow the live pose format.
+
+The response is keyed by entity, as for every Home Assistant entity action: `route['vacuum.switchbot_vacuum'].points`. It holds every validated point, including jumps the map image does not connect. A route that belongs to another map does not replace the loaded one, so the response always matches the image. A long clean has several thousand points, and Home Assistant stores an action's response in the trace of the script or automation that called it, so set `max_points` there unless every point is needed.
 
 ## Automation examples
 

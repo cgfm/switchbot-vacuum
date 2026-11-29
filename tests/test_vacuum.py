@@ -1,6 +1,7 @@
 """Tests for the SwitchBot S10 vacuum entity."""
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -209,3 +210,87 @@ class TestForceRefresh:
         await vac.async_force_refresh()
         mock_coordinator.async_refresh_rooms.assert_called_once()
         mock_coordinator.async_refresh.assert_called_once()
+
+
+class TestGetLastRoute:
+    """Test the get_last_route response service."""
+
+    @staticmethod
+    def _map_data(track, **attributes):
+        return {
+            "_track": track,
+            "_transform": ([1.5, -2.0, 0.25], 0.05, 425),
+            "attributes": {"map_id": "test-map"} | attributes,
+        }
+
+    @staticmethod
+    def _track(count):
+        return tuple((float(i), 0.0, 0.0, i * 100, 0, 1) for i in range(count))
+
+    @pytest.mark.asyncio
+    async def test_returns_every_point_and_the_map_frame(self, mock_coordinator):
+        route = {"kind": "historical", "task_id": "test-task", "point_count": 3}
+        mock_coordinator.map_data = self._map_data(
+            self._track(3), route_available=True, route_status="available", last_route=route
+        )
+        result = await SwitchBotS10Vacuum(mock_coordinator).async_get_last_route()
+        assert result["status"] == "available"
+        assert result["map_id"] == "test-map"
+        assert result["route"] == route
+        assert result["frame"] == {
+            "origin": [1.5, -2.0, 0.25], "resolution": 0.05, "grid_height": 425,
+            "pixels_per_cell": 4,
+        }
+        assert result["fields"] == ["x", "y", "heading", "time_offset_ms", "segment", "type"]
+        assert result["point_count"] == 3
+        assert result["points"] == [[0.0, 0.0, 0.0, 0, 0, 1], [1.0, 0.0, 0.0, 100, 0, 1],
+                                    [2.0, 0.0, 0.0, 200, 0, 1]]
+        assert result["route"] is not route
+        assert json.loads(json.dumps(result)) == result
+        same = await SwitchBotS10Vacuum(mock_coordinator).async_get_last_route(max_points=3)
+        assert same["points"] == result["points"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("count", [2, 3, 10, 11, 99, 100, 101, 1000])
+    @pytest.mark.parametrize("max_points", [2, 3, 7, 100])
+    async def test_max_points_thins_evenly_and_keeps_both_ends(
+        self, mock_coordinator, count, max_points
+    ):
+        track = self._track(count)
+        mock_coordinator.map_data = self._map_data(
+            track, route_available=True, route_status="available"
+        )
+        result = await SwitchBotS10Vacuum(mock_coordinator).async_get_last_route(max_points)
+        points = result["points"]
+        assert len(points) == min(count, max_points)
+        assert points[0] == list(track[0])
+        assert points[-1] == list(track[-1])
+        assert [p[3] for p in points] == sorted({p[3] for p in points})
+        gaps = {points[i + 1][3] - points[i][3] for i in range(len(points) - 1)}
+        assert max(gaps) - min(gaps) <= 100
+        assert result["point_count"] == count
+
+    @pytest.mark.asyncio
+    async def test_no_map_and_no_route_return_an_empty_list(self, mock_coordinator):
+        vac = SwitchBotS10Vacuum(mock_coordinator)
+        mock_coordinator.map_data = None
+        assert await vac.async_get_last_route() == {"status": "no_map", "points": []}
+        mock_coordinator.map_data = self._map_data(None, route_available=False)
+        assert await vac.async_get_last_route() == {"status": "unavailable", "points": []}
+        mock_coordinator.map_data = self._map_data(
+            None, route_available=False, route_status="different_map"
+        )
+        assert await vac.async_get_last_route() == {"status": "different_map", "points": []}
+        mock_coordinator.map_data = self._map_data(
+            (), route_available=True, route_status="available"
+        )
+        assert await vac.async_get_last_route() == {"status": "unavailable", "points": []}
+
+    @pytest.mark.asyncio
+    async def test_k10_is_rejected(self, mock_coordinator):
+        from homeassistant.exceptions import HomeAssistantError
+
+        vac = SwitchBotS10Vacuum(mock_coordinator)
+        vac._is_k10 = True
+        with pytest.raises(HomeAssistantError):
+            await vac.async_get_last_route()
