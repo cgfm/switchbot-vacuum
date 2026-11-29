@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add the `get_last_route` response service: the S10's last completed route as a list of points in the map frame, with the values needed to place them on the map image. The points are kept out of entity state.
+- Map two S10 work statuses that reported `unknown`: standby (1) is now `idle` and a pause on the way back to the dock (32) is now `paused`.
 
 ## 0.5.0
 
