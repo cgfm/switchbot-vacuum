@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -59,7 +60,14 @@ from .const import (
     TOKEN_REFRESH_SECONDS,
     UPDATE_INTERVAL_SECONDS,
 )
-from .k10_api import CLEAN_MODES, K10Api, K10ProtocolError, botslab_region, room_names
+from .k10_api import (
+    CLEAN_MODES,
+    K10Api,
+    K10MapExpired,
+    K10ProtocolError,
+    botslab_region,
+    room_names,
+)
 from .k10_map import decode_k10_map, parse_pose, parse_track, render_k10_overlay
 from .route_data import download_route, render_position
 
@@ -73,6 +81,21 @@ K10_MOVING_STATUSES = frozenset({
 })
 K10_TASK_STATUSES = K10_MOVING_STATUSES | {K10_WORK_STATUS_PAUSED}
 K10_MOVING_UPDATE_SECONDS = 15
+
+
+def k10_map_store(hass: HomeAssistant, entry_id: str) -> Store:
+    """Where the last K10+ map package is kept across restarts."""
+    return Store(hass, 1, f"{DOMAIN}.k10_map.{entry_id}", private=True)
+
+
+def _valid_k10_map_cache(stored: Any) -> dict[str, Any] | None:
+    if (
+        isinstance(stored, dict)
+        and isinstance(stored.get("url"), str)
+        and isinstance(stored.get("map"), dict)
+    ):
+        return {"url": stored["url"], "map": stored["map"]}
+    return None
 
 
 def _restore_rooms(hass: HomeAssistant, entry: ConfigEntry | None) -> dict[str, str]:
@@ -202,6 +225,7 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
         self._last_room_attempt: float | None = None
         self._k10_api: K10Api | None = None
         self._k10_group_id: str | None = None
+        self._k10_map_store = k10_map_store(hass, entry.entry_id)
 
         super().__init__(
             hass,
@@ -439,15 +463,21 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                 raise K10ProtocolError("The selected K10+ has no family identifier")
             self._k10_group_id = selected["group_id"]
         if self._k10_api is None:
-            self._k10_api = K10Api(
+            api = K10Api(
                 self.device_mac, await self._get_product_key(), self._uuid.replace("-", "")
             )
+            api.map_cache = _valid_k10_map_cache(await self._k10_map_store.async_load())
+            api.on_map_downloaded = self._save_k10_map_cache
+            self._k10_api = api
         if not self.access_token or not self.wonderlab_endpoint:
             raise K10ProtocolError("SwitchBot account session is unavailable")
         await self._k10_api.authorize(
             session, self.wonderlab_endpoint, self.access_token, self._k10_group_id
         )
         return self._k10_api
+
+    def _save_k10_map_cache(self, cache: dict[str, Any]) -> None:
+        self._k10_map_store.async_delay_save(lambda: cache, 1)
 
     async def async_clean_k10_rooms(
         self, rooms: list[str], times: int, force_order: bool,
@@ -490,6 +520,13 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                     f"room{room_id}": name for room_id, name in room_names(map_data).items()
                 }
                 self._last_room_refresh = time.time()
+            except K10MapExpired as exc:
+                # Retrying cannot help; wait for the robot's next upload (the status
+                # poll resets this marker when MapPkgOssInfo changes) or a day.
+                self.k10_last_error = str(exc)
+                self._last_room_refresh = time.time()
+                _LOGGER.warning("K10+ map refresh failed: %s", exc)
+                return
             except K10ProtocolError as exc:
                 # Protocol errors carry only fixed messages and numeric codes.
                 self.k10_last_error = str(exc)

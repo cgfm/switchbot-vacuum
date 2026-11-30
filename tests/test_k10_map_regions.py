@@ -377,6 +377,24 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coordinator.k10_last_error, "Map storage returned HTTP 403")
         self.assertIsNone(coordinator.map_data)
 
+    async def test_expired_map_waits_for_next_upload(self):
+        coordinator = fake_coordinator()
+        coordinator._authorize_k10_api = AsyncMock(
+            side_effect=api.K10MapExpired("Map package has expired"))
+        await coordinator.async_refresh_k10_rooms()
+        self.assertEqual(coordinator.k10_last_error, "Map package has expired")
+        # Not retried every poll: only after a new upload or the daily refresh.
+        self.assertGreater(coordinator._last_room_refresh, 0)
+
+    def test_stored_map_cache_is_validated(self):
+        valid = coordinator_module._valid_k10_map_cache
+        package = {"mapId": 1}
+        self.assertEqual(valid({"url": "k", "map": package, "x": 1}),
+                         {"url": "k", "map": package})
+        for stored in (None, [], {"url": "k"}, {"url": 1, "map": package},
+                       {"url": "k", "map": "text"}):
+            self.assertIsNone(valid(stored), stored)
+
     async def test_network_error_records_only_its_type(self):
         coordinator = fake_coordinator()
         coordinator._authorize_k10_api = AsyncMock(

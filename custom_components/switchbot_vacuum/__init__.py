@@ -8,7 +8,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
-from .coordinator import SwitchBotS10Coordinator
+from .coordinator import SwitchBotS10Coordinator, k10_map_store
 from .repairs import async_offer_to_hide_room_sensors, async_remove_room_sensors_issue
 
 PLATFORMS: list[Platform] = [
@@ -55,5 +55,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Drop repairs that refer to a removed entry."""
+    """Drop repairs and stored map data that refer to a removed entry."""
     async_remove_room_sensors_issue(hass, entry)
+    await k10_map_store(hass, entry.entry_id).async_remove()

@@ -470,5 +470,103 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.calls, [])
 
 
+class MapStorageSession:
+    """Serves map downloads from fixed statuses and records each download."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.downloads = 0
+
+    def get(self, url, **kwargs):
+        self.downloads += 1
+        status, body = self.responses.pop(0)
+
+        class StorageResponse:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            async def read(self):
+                return json.dumps(body).encode()
+
+        response = StorageResponse()
+        response.status = status
+        return response
+
+
+class MapCacheTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, object_key="map-object", clean_id="example-clean"):
+        client = api.K10Api("example-device", "example-product", "installation")
+        client.region = "na1"
+        info = {"Url": object_key, "MapID": 101, "CleanID": clean_id}
+        client.request = AsyncMock(return_value={
+            "code": 0,
+            "data": {
+                "result": json.dumps({"MapPkgOssInfo": json.dumps(info)}),
+                "extend": {"s3_signs": {
+                    object_key: "https://na1-ali-1days.oss-us-east-1.aliyuncs.com/map?sig=x"
+                }},
+            },
+        })
+        return client
+
+    async def test_same_upload_is_downloaded_once_and_saved(self):
+        client = self.client()
+        saved = []
+        client.on_map_downloaded = saved.append
+        package = map_data(rooms=[room(room_id=1, name="Entry")])
+        # Storage deletes the package after a day; the second read must not need it.
+        session = MapStorageSession((200, package), (404, None))
+        first, _ = await client.get_map(session)
+        second, info = await client.get_map(session)
+        self.assertEqual(first, package)
+        self.assertEqual(second, package)
+        self.assertEqual(info["MapID"], 101)
+        self.assertEqual(session.downloads, 1)
+        self.assertEqual(saved, [{"url": "map-object", "map": package}])
+
+    async def test_restored_cache_is_used_without_download(self):
+        client = self.client()
+        package = map_data(rooms=[room(room_id=1, name="Entry")])
+        client.map_cache = {"url": "map-object", "map": package}
+        session = MapStorageSession()
+        self.assertEqual((await client.get_map(session))[0], package)
+        self.assertEqual(session.downloads, 0)
+
+    async def test_new_upload_replaces_cache(self):
+        client = self.client(object_key="new-object", clean_id="new-clean")
+        client.map_cache = {"url": "map-object",
+                            "map": map_data(rooms=[room(room_id=1, name="Entry")])}
+        package = map_data(rooms=[room(room_id=2, name="Den")]) | {"cleanId": "new-clean"}
+        session = MapStorageSession((200, package))
+        self.assertEqual((await client.get_map(session))[0], package)
+        self.assertEqual(client.map_cache, {"url": "new-object", "map": package})
+
+    async def test_cache_for_other_map_is_not_used(self):
+        client = self.client()
+        client.map_cache = {"url": "map-object",
+                            "map": map_data(rooms=[], map_id=999)}
+        session = MapStorageSession((404, None))
+        with self.assertRaises(api.K10MapExpired):
+            await client.get_map(session)
+        self.assertEqual(session.downloads, 1)
+
+    async def test_expired_upload_is_reported_as_expired(self):
+        session = MapStorageSession((404, None))
+        with self.assertRaises(api.K10MapExpired) as raised:
+            await self.client().get_map(session)
+        self.assertIn("HTTP 404", str(raised.exception))
+        self.assertIsInstance(raised.exception, api.K10ProtocolError)
+
+    async def test_other_storage_errors_are_not_expiry(self):
+        session = MapStorageSession((403, None))
+        with self.assertRaises(api.K10ProtocolError) as raised:
+            await self.client().get_map(session)
+        self.assertNotIsInstance(raised.exception, api.K10MapExpired)
+        self.assertEqual(str(raised.exception), "Map storage returned HTTP 403")
+
+
 if __name__ == "__main__":
     unittest.main()

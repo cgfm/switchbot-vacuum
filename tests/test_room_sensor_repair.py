@@ -1,7 +1,7 @@
 """Optional repair that disables room sensors created by earlier versions."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
@@ -118,10 +118,16 @@ async def test_confirming_after_entry_removal_is_harmless(registry):
     registry.async_update_entity.assert_not_called()
 
 
-async def test_removing_entry_deletes_issue():
-    from custom_components.switchbot_vacuum import async_remove_entry
+async def test_removing_entry_deletes_issue_and_stored_map():
+    import custom_components.switchbot_vacuum as integration
 
     hass = MagicMock()
-    with patch.object(repairs.ir, "async_delete_issue") as delete_issue:
-        await async_remove_entry(hass, config_entry())
+    store = MagicMock(async_remove=AsyncMock())
+    with (
+        patch.object(repairs.ir, "async_delete_issue") as delete_issue,
+        patch.object(integration, "k10_map_store", return_value=store) as map_store,
+    ):
+        await integration.async_remove_entry(hass, config_entry())
     delete_issue.assert_called_once_with(hass, DOMAIN, "hide_room_sensors_e")
+    map_store.assert_called_once_with(hass, "e")
+    store.async_remove.assert_awaited_once()

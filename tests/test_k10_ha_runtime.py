@@ -172,6 +172,8 @@ class K10EntityTests(unittest.IsolatedAsyncioTestCase):
         coordinator.wonderlab_endpoint = "https://wonderlabs.eu.api.switchbot.net"
         coordinator._ensure_token = AsyncMock()
         coordinator._get_product_key = AsyncMock(return_value="second-product")
+        stored = {"url": "map-object", "map": {"mapId": 1}}
+        coordinator._k10_map_store = MagicMock(async_load=AsyncMock(return_value=stored))
         coordinator.async_discover_devices = AsyncMock(return_value=[
             {"device_mac": "FIRSTDEVICE", "group_id": "first-family"},
             {"device_mac": "SECONDDEVICE", "group_id": "second-family"},
@@ -184,6 +186,11 @@ class K10EntityTests(unittest.IsolatedAsyncioTestCase):
         api.authorize.assert_awaited_once_with(
             session, coordinator.wonderlab_endpoint, "fake-account-token", "second-family"
         )
+        # The map package saved before a restart is reused; new downloads are saved.
+        self.assertEqual(api.map_cache, stored)
+        api.on_map_downloaded(stored)
+        coordinator._k10_map_store.async_delay_save.assert_called_once()
+        self.assertEqual(coordinator._k10_map_store.async_delay_save.call_args[0][0](), stored)
 
     async def test_confirmed_room_start_keeps_cleaning_until_periodic_status(self):
         coordinator = self.coordinator()

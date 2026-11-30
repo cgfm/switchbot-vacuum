@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from aiohttp import ClientSession
 
 # EU defaults; K10Api picks the account's region when it authorizes.
@@ -42,6 +44,14 @@ BOTSLAB_REGIONS = {"eu": "eu1", "us": "na1", "na": "na1", "ap": "ap1"}
 
 class K10ProtocolError(Exception):
     """A validated K10+ operation could not be completed."""
+
+
+class K10MapExpired(K10ProtocolError):
+    """The robot's current map package is no longer in cloud storage.
+
+    The robot uploads it to a bucket that keeps objects for one day
+    (``<region>-ali-1days``) and uploads a new one only after mapping or cleaning.
+    """
 
 
 def _switchbot_api_region(wonder_endpoint: str | None) -> str | None:
@@ -95,6 +105,14 @@ def signed_params(
         "ci_lang": "en",
         "ci_tz": "UTC",
     }
+
+
+def _map_matches(map_data: dict[str, Any], map_info: dict[str, Any]) -> bool:
+    """Whether a map package is the one the robot's metadata describes."""
+    return (
+        str(map_data["mapId"]) == str(map_info["MapID"])
+        and map_data["cleanId"] == map_info["CleanID"]
+    )
 
 
 def smart_area(map_data: dict[str, Any]) -> dict[str, Any]:
@@ -203,6 +221,11 @@ class K10Api:
         self.token_expiry: float = 0
         self.region = "eu1"
         self.lock = asyncio.Lock()
+        # The last downloaded map package: {"url": MapPkgOssInfo.Url, "map": package}.
+        # Storage deletes the package after a day, so keep it for as long as the
+        # robot still reports that same upload.
+        self.map_cache: dict[str, Any] | None = None
+        self.on_map_downloaded: Callable[[dict[str, Any]], None] | None = None
 
     @property
     def api(self) -> str:
@@ -382,18 +405,27 @@ class K10Api:
         data = result["data"]
         properties = json.loads(data["result"])
         map_info = json.loads(properties["MapPkgOssInfo"])
-        url = data["extend"]["s3_signs"][map_info["Url"]]
+        key = map_info["Url"]
+        cache = self.map_cache
+        if cache and cache["url"] == key and _map_matches(cache["map"], map_info):
+            return cache["map"], map_info
+        url = data["extend"]["s3_signs"][key]
         if not trusted_storage_url(url, self.region):
             raise K10ProtocolError("Unexpected signed map destination")
         async with asyncio.timeout(30), session.get(url, allow_redirects=False) as response:
+            if response.status == 404:
+                raise K10MapExpired(
+                    "Map package has expired from cloud storage (HTTP 404); "
+                    "the robot uploads a new one when it next cleans"
+                )
             if response.status != 200:
                 raise K10ProtocolError(f"Map storage returned HTTP {response.status}")
             map_data = json.loads(await response.read())
-        if (
-            str(map_data["mapId"]) != str(map_info["MapID"])
-            or map_data["cleanId"] != map_info["CleanID"]
-        ):
+        if not _map_matches(map_data, map_info):
             raise K10ProtocolError("Map file and device metadata do not match")
+        self.map_cache = {"url": key, "map": map_data}
+        if self.on_map_downloaded is not None:
+            self.on_map_downloaded(self.map_cache)
         return map_data, map_info
 
     async def clean_rooms(
