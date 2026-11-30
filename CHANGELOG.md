@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Fix the K10+ map and room cleaning failing with "Map storage returned HTTP 404" a day after the robot last cleaned. The robot's map package is kept in cloud storage for only one day, so the last downloaded package is now cached (and kept across restarts) for as long as the robot still reports it. If the package has already expired, the error says so, and the map is fetched after the robot's next cleaning run instead of being retried every poll.
+- Full suite: 231 passed on Home Assistant 2026.10.4 / Python 3.14.10 (plus 48 unittest subtests).
+
 ## 0.6.0
 
 - Support K10+ room cleaning and controls on US (`na1`) and Asia-Pacific (`ap1`) accounts as well as EU, choosing the 360 "botslab" region from the account's SwitchBot host. Verified on a US K10+.
