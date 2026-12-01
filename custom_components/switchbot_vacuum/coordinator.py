@@ -519,6 +519,9 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                 self._rooms = {
                     f"room{room_id}": name for room_id, name in room_names(map_data).items()
                 }
+                if not self._rooms:
+                    # A new map: shown without rooms until it is divided in the app.
+                    _LOGGER.info("The K10+ map has no rooms yet; set them up in the SwitchBot app")
                 self._last_room_refresh = time.time()
             except K10MapExpired as exc:
                 # Retrying cannot help; wait for the robot's next upload (the status
@@ -890,7 +893,8 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
         self._last_room_attempt = now
         try:
             await self.async_refresh_rooms()
-            if self._rooms:
+            # A K10+ map can have no rooms yet; still show its map and clear old rooms.
+            if self._rooms or self._is_k10():
                 self.async_set_updated_data(self.data | {"rooms": self._rooms})
         except Exception as exc:
             _LOGGER.debug("Background room refresh failed (%s)", type(exc).__name__)

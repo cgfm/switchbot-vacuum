@@ -116,8 +116,11 @@ def _map_matches(map_data: dict[str, Any], map_info: dict[str, Any]) -> bool:
 
 
 def smart_area(map_data: dict[str, Any]) -> dict[str, Any]:
-    area = map_data["smartArea"]
-    return json.loads(area) if isinstance(area, str) else area
+    """The map's rooms. A new map has none until it is divided into rooms:
+    the robot then leaves ``smartArea`` out of the package entirely."""
+    area = map_data.get("smartArea")
+    area = json.loads(area) if isinstance(area, str) and area else area
+    return area or {"mapId": map_data.get("mapId"), "value": []}
 
 
 def room_names(map_data: dict[str, Any]) -> dict[str, str]:
@@ -137,6 +140,10 @@ def prepare_rooms(
     if fan_level is not None and fan_level not in ROOM_SUCTION:
         raise K10ProtocolError("K10+ fan_level must be 1 (quiet) through 4 (max)")
     names = room_names(map_data)
+    if not names:
+        raise K10ProtocolError(
+            "The robot's current map has no rooms yet; set them up in the SwitchBot app"
+        )
     selected = []
     for requested_room in requested:
         text = str(requested_room)

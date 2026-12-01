@@ -195,6 +195,15 @@ def k10_map_record() -> dict:
     }
 
 
+def roomless_record() -> dict:
+    """A new map, as a K10+ uploaded it after losing its rooms (2026-11-30):
+    no smartArea key, no no-go zones and an empty cleanId."""
+    record = k10_map_record()
+    del record["smartArea"]
+    record.update(area=[], cleanId="", cleanId2="", mappingDone=0, isFirstDivision=0)
+    return record
+
+
 def rgba_rows(png: bytes) -> list[bytes]:
     """Decode our own unfiltered RGBA PNGs back into rows."""
     width, height = struct.unpack(">2I", png[16:24])
@@ -288,6 +297,17 @@ class RenderTests(unittest.TestCase):
         plain = k10_map.decode_k10_map(k10_map_record())
         self.assertGreater(rendered["attributes"]["width"], plain["attributes"]["width"])
 
+    def test_new_map_without_rooms_is_drawn(self):
+        record = roomless_record()
+        rendered = k10_map.decode_k10_map(record)
+        png, attrs = rendered["image"], rendered["attributes"]
+        self.assertEqual(attrs["rooms"], {})
+        self.assertEqual(attrs["map_id"], "101")
+        self.assertTrue(pixels_of(png, k10_map.C_WALL))
+        self.assertTrue(pixels_of(png, k10_map.C_FLOOR))
+        self.assertFalse(pixels_of(png, (*k10_map.ROOM_COLORS[0], 255)))
+        self.assertIsNotNone(attrs["charger"])
+
     def test_room_without_outline_is_not_drawn(self):
         record = k10_map_record()
         record["smartArea"]["value"][1]["vertexs"] = [mm(20, 6)]
@@ -376,6 +396,26 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         await coordinator.async_refresh_k10_rooms()
         self.assertEqual(coordinator.k10_last_error, "Map storage returned HTTP 403")
         self.assertIsNone(coordinator.map_data)
+
+    async def test_new_map_without_rooms_is_shown_and_clears_old_rooms(self):
+        coordinator = fake_coordinator(_rooms={"room1": "Kitchen"}, k10_last_error="earlier")
+        coordinator._authorize_k10_api = AsyncMock(return_value=self.client(roomless_record()))
+        await coordinator.async_refresh_k10_rooms()
+        self.assertEqual(coordinator.rooms, {})
+        self.assertEqual(coordinator.map_data["attributes"]["rooms"], {})
+        self.assertIsNotNone(coordinator.map_refreshed_at)
+        self.assertIsNone(coordinator.k10_last_error)
+
+    async def test_background_refresh_publishes_a_map_without_rooms(self):
+        coordinator = fake_coordinator(_last_room_attempt=None, _rooms={"room1": "Kitchen"})
+        coordinator.data = {"rooms": {"room1": "Kitchen"}, "battery": 80}
+
+        async def refresh():
+            coordinator._rooms = {}
+        coordinator.async_refresh_rooms = AsyncMock(side_effect=refresh)
+        coordinator.async_set_updated_data = MagicMock()
+        await coordinator._background_room_refresh()
+        coordinator.async_set_updated_data.assert_called_once_with({"rooms": {}, "battery": 80})
 
     async def test_expired_map_waits_for_next_upload(self):
         coordinator = fake_coordinator()

@@ -92,6 +92,19 @@ class ProtocolTests(unittest.TestCase):
         result = api.prepare_rooms(data, ["Entry"], 1, True)
         self.assertEqual(result["value"][0]["windMode"], "max")
 
+    def test_new_map_without_rooms_has_no_room_names(self):
+        data = map_data(rooms=[])
+        del data["smartArea"]  # A new map, not yet divided into rooms.
+        self.assertEqual(api.room_names(data), {})
+        self.assertEqual(api.smart_area(data), {"mapId": 101, "value": []})
+
+    def test_map_without_rooms_refuses_room_cleaning(self):
+        data = map_data(rooms=[])
+        del data["smartArea"]
+        with self.assertRaises(api.K10ProtocolError) as raised:
+            api.prepare_rooms(data, ["Entry"], 1, True)
+        self.assertIn("no rooms yet", str(raised.exception))
+
     def test_unknown_room_does_not_fall_back_to_full_house(self):
         data = map_data(rooms=[room(room_id=1, name="Entry")])
         with self.assertRaises(api.K10ProtocolError):
