@@ -9,6 +9,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import (
     CONF_DEVICE_MAC,
@@ -156,7 +157,7 @@ class SwitchBotS10ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 devices = await coordinator.async_discover_devices()
             except ConfigEntryAuthFailed:
                 errors["base"] = "invalid_auth"
-            except (aiohttp.ClientError, TimeoutError):
+            except (aiohttp.ClientError, TimeoutError, UpdateFailed):
                 errors["base"] = "cannot_connect"
             else:
                 selected = next(

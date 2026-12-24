@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.switchbot_vacuum import (
     button,
@@ -408,6 +409,12 @@ class CredentialFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(config_flow, "SwitchBotS10Coordinator", return_value=coordinator):
             await flow.async_step_reauth_confirm({"password": "incorrect-test-password"})
         self.assertEqual(flow.async_show_form.call_args.kwargs["errors"], {"base": "invalid_auth"})
+
+    async def test_reauth_reports_a_cloud_error_as_no_connection(self):
+        flow, _, coordinator = self.flow(devices=[], login_error=UpdateFailed("HTTP 503"))
+        with patch.object(config_flow, "SwitchBotS10Coordinator", return_value=coordinator):
+            await flow.async_step_reauth_confirm({"password": "test-password"})
+        self.assertEqual(flow.async_show_form.call_args.kwargs["errors"], {"base": "cannot_connect"})
 
 
 if __name__ == "__main__":
