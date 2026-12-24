@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import ClientSession
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.switchbot_vacuum.coordinator import SwitchBotS10Coordinator
 
@@ -87,6 +90,103 @@ class TestLogin:
             coordinator = SwitchBotS10Coordinator(mock_hass, mock_entry)
             with pytest.raises(Exception):
                 await coordinator.async_login()
+
+
+TOKEN = ({"body": {"access_token": "test_jwt_token"}}, 200)
+REGION = ({"body": {"botRegion": "eu"}}, 200)
+ENDPOINT = ({"data": [{"name": "wonderlabs", "host": "https://example.invalid"}]}, 200)
+BUSY = ({"statusCode": 190, "message": "System busy"}, 200)
+
+
+class TestLoginDuringPolling:
+    """Home Assistant stops polling on ConfigEntryAuthFailed until the user signs in again."""
+
+    @staticmethod
+    async def _poll(coordinator, *answers):
+        """Poll once with an expired token; the login gets these answers."""
+        coordinator._token_expiry = 0
+        session = AsyncMock()
+        session.__aenter__.return_value = session
+        session.post = MagicMock(side_effect=[
+            AsyncMock(__aenter__=AsyncMock(return_value=_make_response(*a))) for a in answers
+        ])
+        with patch("aiohttp.ClientSession", return_value=session):
+            await coordinator.async_refresh()
+
+    @pytest.fixture
+    def coordinator(self, mock_hass, mock_entry):
+        """A coordinator that has polled before."""
+        coordinator = SwitchBotS10Coordinator(mock_hass, mock_entry)
+        coordinator.data = {}
+        coordinator.async_get_properties = AsyncMock(return_value={})
+        coordinator.async_refresh_position = AsyncMock()
+        coordinator._last_room_refresh = float("inf")
+        return coordinator
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [[BUSY], [({}, 503)]])
+    async def test_one_odd_answer_keeps_polling(self, coordinator, answers):
+        """The poll fails, nobody is asked for the password, and the next poll logs in in full."""
+        await self._poll(coordinator, *answers)
+        assert isinstance(coordinator.last_exception, UpdateFailed)
+        coordinator.config_entry.async_start_reauth_if_available.assert_not_called()
+        assert coordinator._token_expiry == 0
+
+        await self._poll(coordinator, TOKEN, REGION, ENDPOINT)
+        assert coordinator.last_update_success
+        assert coordinator.wonderlab_endpoint == "https://example.invalid"
+        assert coordinator._token_expiry > time.time() + 5000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [[TOKEN, BUSY], [TOKEN, REGION, BUSY]])
+    async def test_a_new_token_works_with_the_known_endpoint(self, coordinator, answers):
+        """Only the poll that logged in fails; the next one needs no login."""
+        coordinator.wonderlab_endpoint = "https://known.invalid"
+        await self._poll(coordinator, *answers)
+        assert isinstance(coordinator.last_exception, UpdateFailed)
+
+        with patch("aiohttp.ClientSession", side_effect=AssertionError("logged in again")):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success
+        assert coordinator.access_token == "test_jwt_token"
+        assert coordinator.wonderlab_endpoint == "https://known.invalid"
+
+    @pytest.mark.asyncio
+    async def test_a_login_that_stays_refused_asks_for_the_password(self, coordinator):
+        """An accepted password in between starts the count again."""
+        for _ in range(4):
+            await self._poll(coordinator, BUSY)
+            assert "Login failed" in str(coordinator.last_exception)
+        await self._poll(coordinator, TOKEN, BUSY)
+        for _ in range(4):
+            await self._poll(coordinator, ({}, 401))
+        coordinator.config_entry.async_start_reauth_if_available.assert_not_called()
+
+        await self._poll(coordinator, BUSY)
+        assert isinstance(coordinator.last_exception, ConfigEntryAuthFailed)
+        coordinator.config_entry.async_start_reauth_if_available.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [[({}, 503)], [TOKEN, BUSY], [TOKEN, REGION, BUSY]])
+    async def test_an_outage_never_asks_for_the_password(self, coordinator, answers):
+        """A server error, or a failure after the password was accepted, however long it lasts."""
+        for _ in range(10):
+            await self._poll(coordinator, *answers)
+        coordinator.config_entry.async_start_reauth_if_available.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_login_at_startup_asks_at_once(self, coordinator):
+        """Every setup retry builds a new coordinator, so there is nothing to count."""
+        coordinator.data = None
+        await self._poll(coordinator, BUSY)
+        coordinator.config_entry.async_start_reauth_if_available.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [[({}, 503)], [TOKEN, BUSY], [TOKEN, REGION, BUSY]])
+    async def test_an_outage_at_startup_does_not_ask(self, coordinator, answers):
+        coordinator.data = None
+        await self._poll(coordinator, *answers)
+        coordinator.config_entry.async_start_reauth_if_available.assert_not_called()
 
 
 class TestDiscoverDevices:

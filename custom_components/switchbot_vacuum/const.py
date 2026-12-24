@@ -161,4 +161,5 @@ S3_REGION: Final = "eu-central-1"
 # Timings
 UPDATE_INTERVAL_SECONDS: Final = 30
 TOKEN_REFRESH_SECONDS: Final = 5400  # 1.5 hours
+MAX_REFUSED_LOGINS: Final = 5  # in a row, before asking for the password
 ROOM_REFRESH_SECONDS: Final = 86400  # 24 hours

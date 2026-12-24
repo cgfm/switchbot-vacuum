@@ -39,6 +39,7 @@ from .const import (
     K10PRO_PROP_ONLINE,
     K10PRO_PROP_SUCTION_POW_LEVEL,
     K10PRO_PROP_WORK_STATUS,
+    MAX_REFUSED_LOGINS,
     PROP_BATTERY,
     PROP_CLEAN_MODE,
     PROP_CLEAN_SUMMARY,
@@ -159,6 +160,7 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
         self.user_id: str | None = None
         self._uuid: str = str(uuid.uuid4())
         self._token_expiry: float = 0
+        self._refused_logins = 0
         self._rooms: dict[str, str] = _restore_rooms(hass, entry)
         self.map_data: dict[str, Any] | None = None
         self.map_updated: datetime | None = None
@@ -223,6 +225,8 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                 },
                 timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
             ) as resp:
+                if resp.status >= 500:
+                    raise UpdateFailed(f"Login failed (HTTP {resp.status})")
                 data = await resp.json()
                 body = data.get("body", {})
                 token = body.get("access_token")
@@ -232,6 +236,7 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                     )
                 self.access_token = token
                 self._token_expiry = time.time() + TOKEN_REFRESH_SECONDS
+                self._refused_logins = 0
             async with session.post(
                 f"{API_AUTH_HOST}/account/api/v1/user/userinfo",
                 headers=self._headers(),
@@ -241,7 +246,7 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
                 body = data.get("body", {})
                 self.bot_region = body.get("botRegion")
                 if not self.bot_region:
-                    raise ConfigEntryAuthFailed(
+                    raise UpdateFailed(
                         f"Get UserInfo failed: {data.get('message', data.get('statusCode', 'unknown'))}"
                     )
             async with session.post(
@@ -254,13 +259,14 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
             ) as resp:
                 data = await resp.json()
                 body = data.get("data", [])
-                self.wonderlab_endpoint = next(
+                endpoint = next(
                     (v["host"] for v in body if v["name"] == "wonderlabs"), None
                 )
-                if not self.wonderlab_endpoint:
-                    raise ConfigEntryAuthFailed(
+                if not endpoint:
+                    raise UpdateFailed(
                         f"Get Endpoints failed: {data.get('message', data.get('resultCode', 'unknown'))}"
                     )
+                self.wonderlab_endpoint = endpoint
 
     async def async_discover_devices(self) -> list[dict[str, Any]]:
         """Find all supported vacuum devices in the account."""
@@ -823,9 +829,16 @@ class SwitchBotS10Coordinator(DataUpdateCoordinator):
         return self._rooms
 
     async def _ensure_token(self) -> None:
-        """Refresh token if needed."""
-        if not self.access_token or time.time() >= self._token_expiry:
+        """Refresh token if needed. One refused login doesn't ask for the password yet."""
+        if self.access_token and time.time() < self._token_expiry:
+            return
+        try:
             await self.async_login()
+        except ConfigEntryAuthFailed as err:
+            self._refused_logins += 1
+            if self.data is not None and self._refused_logins < MAX_REFUSED_LOGINS:
+                raise UpdateFailed(str(err)) from err
+            raise
 
     async def _async_update_data_k10(self) -> dict[str, Any]:
         """Fetch real-time status data from K10+ via getstatus."""
